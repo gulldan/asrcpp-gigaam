@@ -111,7 +111,8 @@ std::optional<WhisperTimestampGranularity> parse_timestamp_granularity(std::stri
 bool is_supported_whisper_model_alias(std::string_view model) {
   const auto normalized = to_lower_ascii(trim_ascii(model));
   return normalized == "whisper-1" || normalized == "gpt-4o-mini-transcribe" ||
-         normalized == "whisper-large-v3-turbo" || normalized == "default" || normalized == "gigaam-v3";
+         normalized == "whisper-large-v3-turbo" || normalized == "default" || normalized == "gigaam-v3" ||
+         normalized == "gigaam-v4";
 }
 
 bool is_supported_whisper_language_hint(std::string_view language) {
@@ -195,7 +196,7 @@ std::optional<WhisperApiValidationError> parse_whisper_transcription_request(
   if (!is_supported_whisper_model_alias(req.model)) {
     return make_validation_error(
         "Unsupported 'model'. Supported aliases: whisper-1, gpt-4o-mini-transcribe, "
-        "whisper-large-v3-turbo, default, gigaam-v3",
+        "whisper-large-v3-turbo, default, gigaam-v3, gigaam-v4",
         "model", "unsupported_value");
   }
 

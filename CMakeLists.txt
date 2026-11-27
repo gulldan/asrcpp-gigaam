@@ -245,12 +245,18 @@ if(NOT EXISTS "${ONNXRUNTIME_LIB}" OR NOT EXISTS "${ONNXRUNTIME_HEADER}")
 
     if(NOT EXISTS "${ONNXRUNTIME_ARCHIVE}")
         message(STATUS "Downloading onnxruntime v${ONNXRUNTIME_VERSION} (CUDA=${ASR_ENABLE_CUDA})...")
-        file(DOWNLOAD "${ONNXRUNTIME_URL}" "${ONNXRUNTIME_ARCHIVE}"
-            SHOW_PROGRESS
-            STATUS dl_status
-            EXPECTED_HASH SHA256=${ONNXRUNTIME_SHA256})
+        file(DOWNLOAD "${ONNXRUNTIME_URL}" "${ONNXRUNTIME_ARCHIVE}" SHOW_PROGRESS STATUS dl_status)
         list(GET dl_status 0 dl_code)
-        if(NOT dl_code EQUAL 0)
+        if(dl_code EQUAL 0)
+            file(SHA256 "${ONNXRUNTIME_ARCHIVE}" downloaded_hash)
+            if(NOT downloaded_hash STREQUAL ONNXRUNTIME_SHA256)
+                file(REMOVE "${ONNXRUNTIME_ARCHIVE}")
+                message(FATAL_ERROR "Unexpected SHA256 for ${ONNXRUNTIME_URL}")
+            endif()
+        elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ASR_ENABLE_CUDA)
+            file(REMOVE "${ONNXRUNTIME_ARCHIVE}")
+            message(STATUS "Release archive unavailable, using Microsoft's CPU NuGet package")
+        else()
             message(FATAL_ERROR "Failed to download onnxruntime: ${dl_status}")
         endif()
     endif()
@@ -260,7 +266,22 @@ if(NOT EXISTS "${ONNXRUNTIME_LIB}" OR NOT EXISTS "${ONNXRUNTIME_HEADER}")
         file(REMOVE_RECURSE "${ONNXRUNTIME_DIR}")
     endif()
 
-    file(ARCHIVE_EXTRACT INPUT "${ONNXRUNTIME_ARCHIVE}" DESTINATION "${ONNXRUNTIME_CACHE_ROOT}")
+    if(EXISTS "${ONNXRUNTIME_ARCHIVE}")
+        file(ARCHIVE_EXTRACT INPUT "${ONNXRUNTIME_ARCHIVE}" DESTINATION "${ONNXRUNTIME_CACHE_ROOT}")
+    else()
+        set(nuget_name "microsoft.ml.onnxruntime")
+        set(nuget_file "${ONNXRUNTIME_CACHE_ROOT}/${nuget_name}.${ONNXRUNTIME_VERSION}.nupkg")
+        file(DOWNLOAD
+            "https://api.nuget.org/v3-flatcontainer/${nuget_name}/${ONNXRUNTIME_VERSION}/${nuget_name}.${ONNXRUNTIME_VERSION}.nupkg"
+            "${nuget_file}" EXPECTED_HASH SHA256=30df119bd9164eaa187666d93147448fdd4a9a1a3caf83f1505daf7af2d1c5d2)
+        string(REPLACE "aarch64" "arm64" nuget_arch "${ONNXRUNTIME_ARCH}")
+        set(native_dir "runtimes/linux-${nuget_arch}/native")
+        file(ARCHIVE_EXTRACT INPUT "${nuget_file}" DESTINATION "${ONNXRUNTIME_DIR}"
+            PATTERNS "build/native/include/*" "${native_dir}/*")
+        file(RENAME "${ONNXRUNTIME_DIR}/build/native/include" "${ONNXRUNTIME_DIR}/include")
+        file(RENAME "${ONNXRUNTIME_DIR}/${native_dir}" "${ONNXRUNTIME_DIR}/lib")
+        file(CREATE_LINK "libonnxruntime.so" "${ONNXRUNTIME_DIR}/lib/libonnxruntime.so.1" SYMBOLIC)
+    endif()
 endif()
 
 if(NOT EXISTS "${ONNXRUNTIME_LIB}" OR NOT EXISTS "${ONNXRUNTIME_HEADER}")

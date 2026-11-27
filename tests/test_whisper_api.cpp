@@ -13,6 +13,11 @@
 namespace asr {
 namespace {
 
+TEST(WhisperApi, AcceptsGigaAMv4Alias) {
+  WhisperTranscriptionRequest request;
+  EXPECT_FALSE(parse_whisper_transcription_request({{"model", "gigaam-v4"}}, &request).has_value());
+}
+
 TEST(WhisperApi, ParseRequiresModel) {
   WhisperTranscriptionRequest                        request;
   const std::unordered_map<std::string, std::string> fields = {

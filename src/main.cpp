@@ -50,7 +50,7 @@ int run_server() {
   config.validate();
 
   spdlog::info("ASR Server v1.0.0 (C++)");
-  spdlog::info("Loading GigaAM v3 model from {}...", config.model_dir);
+  spdlog::info("Loading GigaAM model from {}...", config.model_dir);
 
   asr::Recognizer recognizer(config);
   spdlog::info("Model loaded. Provider: {}, threads: {}, pool_size: {}", config.provider, config.num_threads,

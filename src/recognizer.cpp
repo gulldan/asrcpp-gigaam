@@ -1,45 +1,109 @@
 #include "asr/recognizer.h"
 
+#include <onnxruntime_cxx_api.h>
 #include <sherpa-onnx/c-api/c-api.h>
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <ratio>
 #include <stdexcept>
 
+#include "asr/audio.h"
 #include "asr/config.h"
 #include "asr/metrics.h"
 #include "asr/span.h"
+#include "asr/string_utils.h"
 
 namespace asr {
+namespace {
 
-Recognizer::Recognizer(const Config& cfg)
-    : encoder_path_(cfg.model_dir + "/encoder.int8.onnx"),
-      decoder_path_(cfg.model_dir + "/decoder.onnx"),
-      joiner_path_(cfg.model_dir + "/joiner.onnx"),
-      tokens_path_(cfg.model_dir + "/tokens.txt"),
-      provider_(cfg.provider),
-      wait_timeout_ms_(cfg.recognizer_wait_timeout_ms) {
+struct GigaAMv4 {
+  GigaAMv4(const std::string& path, const std::string& provider, int threads) {
+    Ort::SessionOptions options;
+    options.SetIntraOpNumThreads(threads);
+    if (provider == "cuda") {
+      options.AppendExecutionProvider_CUDA(OrtCUDAProviderOptions{});
+    }
+    session = Ort::Session(env, path.c_str(), options);
+  }
+
+  std::string recognize(span<const float> audio, int sample_rate) {
+    constexpr int kSampleRate = 16000;
+    if (sample_rate <= 0) {
+      throw std::invalid_argument("sample rate must be positive");
+    }
+    if (sample_rate != kSampleRate) {
+      StreamResampler    resampler(sample_rate, kSampleRate);
+      const auto         part = resampler.process(audio);
+      std::vector<float> converted(part.begin(), part.end());
+      const auto         tail = resampler.flush();
+      converted.insert(converted.end(), tail.begin(), tail.end());
+      return recognize(converted, kSampleRate);
+    }
+    // The v4 STFT needs one complete 20 ms frame. CTC can emit punctuation on digital silence.
+    if (audio.size() < 320 || std::all_of(audio.begin(), audio.end(), [](float x) { return x == 0; })) {
+      return {};
+    }
+    const std::array<int64_t, 2> shape{1, static_cast<int64_t>(audio.size())};
+    auto input = Ort::Value::CreateTensor<float>(memory, const_cast<float*>(audio.data()), audio.size(),
+                                                 shape.data(), shape.size());
+    constexpr std::array<const char*, 1> inputs{"waveform"}, outputs{"transcript_utf8"};
+    auto       result = session.Run(Ort::RunOptions{nullptr}, inputs.data(), &input, 1, outputs.data(), 1);
+    const auto size   = result[0].GetTensorTypeAndShapeInfo().GetElementCount();
+    if (size == 0) {
+      return {};
+    }
+    const auto* bytes = result[0].GetTensorData<uint8_t>();
+    return trim_ascii({reinterpret_cast<const char*>(bytes), size});
+  }
+
+  Ort::Env        env{ORT_LOGGING_LEVEL_WARNING, "gigaam-v4"};
+  Ort::Session    session{nullptr};
+  Ort::MemoryInfo memory = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
+};
+
+}  // namespace
+
+struct Recognizer::Slot {
+  std::unique_ptr<GigaAMv4> v4;
+  std::unique_ptr<const SherpaOnnxOfflineRecognizer, decltype(&SherpaOnnxDestroyOfflineRecognizer)>
+       transducer{nullptr, &SherpaOnnxDestroyOfflineRecognizer};
+  bool in_use = false;
+};
+
+Recognizer::Recognizer(const Config& cfg) : wait_timeout_ms_(cfg.recognizer_wait_timeout_ms) {
   const int pool_size        = cfg.recognizer_pool_size > 0 ? cfg.recognizer_pool_size : 1;
   const int threads_per_slot = std::max(1, cfg.num_threads / pool_size);
 
   slots_.resize(static_cast<size_t>(pool_size));
 
-  for (int i = 0; i < pool_size; ++i) {
+  const auto ctc_path = cfg.model_dir + "/ctc.int8.onnx";
+  const bool use_v4   = std::filesystem::is_regular_file(ctc_path);
+  const auto encoder  = cfg.model_dir + "/encoder.int8.onnx";
+  const auto decoder  = cfg.model_dir + "/decoder.onnx";
+  const auto joiner   = cfg.model_dir + "/joiner.onnx";
+  const auto tokens   = cfg.model_dir + "/tokens.txt";
+  for (auto& slot : slots_) {
+    if (use_v4) {
+      slot.v4 = std::make_unique<GigaAMv4>(ctc_path, cfg.provider, threads_per_slot);
+      continue;
+    }
     SherpaOnnxOfflineRecognizerConfig c{};
 
     // Transducer model config
-    c.model_config.transducer.encoder = encoder_path_.c_str();
-    c.model_config.transducer.decoder = decoder_path_.c_str();
-    c.model_config.transducer.joiner  = joiner_path_.c_str();
+    c.model_config.transducer.encoder = encoder.c_str();
+    c.model_config.transducer.decoder = decoder.c_str();
+    c.model_config.transducer.joiner  = joiner.c_str();
 
     // General model config
-    c.model_config.tokens      = tokens_path_.c_str();
+    c.model_config.tokens      = tokens.c_str();
     c.model_config.num_threads = threads_per_slot;
-    c.model_config.provider    = provider_.c_str();
+    c.model_config.provider    = cfg.provider.c_str();
     c.model_config.model_type  = "nemo_transducer";
     c.model_config.debug       = 0;
 
@@ -50,32 +114,19 @@ Recognizer::Recognizer(const Config& cfg)
     // Decoding config
     c.decoding_method = "greedy_search";
 
-    const auto* handle = SherpaOnnxCreateOfflineRecognizer(&c);
-    if (handle == nullptr) {
-      // Destroy any handles already created
-      for (int j = 0; j < i; ++j) {
-        SherpaOnnxDestroyOfflineRecognizer(slots_[static_cast<size_t>(j)].handle);
-      }
-      throw std::runtime_error("Failed to create sherpa-onnx offline recognizer slot " + std::to_string(i) +
-                               " (provider=" + cfg.provider + ", model_dir=" + cfg.model_dir +
+    slot.transducer.reset(SherpaOnnxCreateOfflineRecognizer(&c));
+    if (!slot.transducer) {
+      throw std::runtime_error("Failed to create sherpa-onnx offline recognizer (provider=" + cfg.provider +
+                               ", model_dir=" + cfg.model_dir +
                                "). Check that model files exist and provider is available.");
     }
-
-    slots_[static_cast<size_t>(i)].handle = handle;
-    slots_[static_cast<size_t>(i)].in_use = false;
   }
 
   spdlog::info("Recognizer pool initialized: pool_size={}, threads_per_slot={}, provider={}", pool_size,
                threads_per_slot, cfg.provider);
 }
 
-Recognizer::~Recognizer() {
-  for (auto& slot : slots_) {
-    if (slot.handle != nullptr) {
-      SherpaOnnxDestroyOfflineRecognizer(slot.handle);
-    }
-  }
-}
+Recognizer::~Recognizer() = default;
 
 std::string Recognizer::recognize(span<const float> audio, int sample_rate) {
   if (audio.empty()) {
@@ -98,9 +149,8 @@ std::string Recognizer::recognize(span<const float> audio, int sample_rate) {
     }
   };
 
-  const SherpaOnnxOfflineRecognizer* handle       = nullptr;
-  size_t                             slot_idx     = 0;
-  const auto                         wait_started = std::chrono::steady_clock::now();
+  size_t     slot_idx     = 0;
+  const auto wait_started = std::chrono::steady_clock::now();
   {
     std::unique_lock lock(pool_mutex_);
     const bool       acquired =
@@ -120,9 +170,13 @@ std::string Recognizer::recognize(span<const float> audio, int sample_rate) {
       throw RecognizerBusyError("Recognizer pool is saturated");
     }
     slots_[slot_idx].in_use = true;
-    handle                  = slots_[slot_idx].handle;
   }
   SlotLease slot_lease{this, slot_idx};
+  auto&     slot = slots_[slot_idx];
+  if (slot.v4) {
+    return slot.v4->recognize(audio, sample_rate);
+  }
+  const auto* handle = slot.transducer.get();
 
   using StreamHandle =
       std::unique_ptr<const SherpaOnnxOfflineStream, decltype(&SherpaOnnxDestroyOfflineStream)>;
@@ -162,7 +216,12 @@ std::string Recognizer::recognize(span<const float> audio, int sample_rate) {
 }
 
 bool Recognizer::ready() const noexcept {
-  return std::all_of(slots_.begin(), slots_.end(), [](const Slot& slot) { return slot.handle != nullptr; });
+  return std::all_of(slots_.begin(), slots_.end(),
+                     [](const Slot& slot) { return slot.v4 || slot.transducer; });
+}
+
+const char* Recognizer::model_name() const noexcept {
+  return slots_.front().v4 ? "gigaam-v4-ctc" : "nemo-transducer";
 }
 
 }  // namespace asr

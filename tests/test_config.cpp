@@ -45,7 +45,7 @@ TEST(Config, DefaultValues) {
   EXPECT_FLOAT_EQ(cfg.min_audio_sec, 0.5f);
   EXPECT_FLOAT_EQ(cfg.max_audio_sec, 0.0f);
   EXPECT_FLOAT_EQ(cfg.live_flush_interval_sec, 6.0f);
-  EXPECT_EQ(cfg.model_dir, "models/sherpa-onnx-nemo-transducer-punct-giga-am-v3-russian-2025-12-16");
+  EXPECT_EQ(cfg.model_dir, "models/gigaam-v4-ctc");
   EXPECT_EQ(cfg.vad_model, "models/silero_vad.onnx");
   EXPECT_EQ(cfg.max_ws_connections, static_cast<size_t>(0));
 }

@@ -1088,6 +1088,7 @@ void Server::setup_http_handlers() {
     j["status"]           = ready ? "ok" : "not_ready";
     j["provider"]         = config_.provider;
     j["recognizer_ready"] = recognizer_ready;
+    j["model"]            = recognizer_.model_name();
     j["vad_ready"]        = vad_ready;
     if (!vad_ready) {
       j["vad_model_path"]        = vad_config_.model_path;
@@ -1547,6 +1548,7 @@ void Server::run() {
       .setThreadNum(config_.threads)
       .setDocumentRoot("./static")
       .setClientMaxBodySize(config_.max_upload_bytes)
+      .setClientMaxWebSocketMessageSize(config_.max_ws_message_bytes)
       .setIdleConnectionTimeout(config_.idle_connection_timeout_sec);
 
   // Poll for signal flag from event loop — avoids calling non-async-signal-safe

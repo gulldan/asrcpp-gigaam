@@ -1,11 +1,13 @@
 # ASR Server (C++)
 
-Сервер распознавания речи на базе [GigaAM v3](https://github.com/salute-developers/GigaAM) с HTTP, Realtime WebSocket и OpenAI-compatible API.
+C++-сервер распознавания речи с HTTP, Realtime WebSocket и OpenAI-compatible API. По умолчанию на CPU работает GigaAM v4 CTC с пунктуацией. [Карточка модели](https://huggingface.co/ai-sage/GigaAM-v4/tree/ctc)
+
+[Сравнение v3 и v4 на CPU](docs/GIGAAM-V4-CPU.md)
 
 Основа стека:
 
-- [GigaAM v3](https://github.com/salute-developers/GigaAM) в формате `sherpa-onnx`
-- [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) для ASR
+- ONNX Runtime для GigaAM v4 CTC INT8
+- sherpa-onnx для GigaAM v3 RNN-T при выборе прежней модели через `MODEL_DIR`
 - [Silero VAD](https://github.com/snakers4/silero-vad) для детекции речи
 - [Drogon](https://github.com/drogonframework/drogon) для HTTP/WebSocket
 - [prometheus-cpp](https://github.com/jupp0r/prometheus-cpp) для метрик
@@ -44,18 +46,22 @@ brew install opusfile
 
 ### 2. Скачайте модели
 
+В этой версии веса v4, v3 и Silero VAD хранятся в Git LFS. Из корня репозитория выполните
+
 ```bash
-mkdir -p models
-
-# 1) Скачайте и распакуйте GigaAM v3 в sherpa-onnx формате:
-#    https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models
-#    Директория по умолчанию:
-#    models/sherpa-onnx-nemo-transducer-punct-giga-am-v3-russian-2025-12-16
-
-# 2) Скачайте Silero VAD
-curl -L https://raw.githubusercontent.com/snakers4/silero-vad/v6.2.3/src/silero_vad/data/silero_vad.onnx \
-  -o models/silero_vad.onnx
+git lfs install --local
+git lfs pull
 ```
+
+Для повторного экспорта v4 из официального чекпойнта запустите приведённые команды в отдельном Python-окружении. Серверу для работы нужен только полученный ONNX-файл и Silero VAD.
+
+```bash
+python -m pip install --index-url https://download.pytorch.org/whl/cpu torch==2.11.0 torchaudio==2.11.0
+python -m pip install 'transformers==4.57.1' onnx==1.20.1 onnxruntime==1.32.0 omegaconf sentencepiece soundfile
+python scripts/export-gigaam-v4.py
+```
+
+Экспорт включает Log-Mel-преобразование, энкодер, CTC-декодирование и сборку текста в UTF-8. Для возврата к v3 задайте `MODEL_DIR=models/sherpa-onnx-nemo-transducer-punct-giga-am-v3-russian-2025-12-16`.
 
 ### 3. Соберите проект
 
@@ -135,7 +141,7 @@ curl -F "file=@audio.wav" http://localhost:8081/recognize
 ### `GET /readyz`
 
 ```json
-{"status":"ok","provider":"cpu","recognizer_ready":true,"vad_ready":true}
+{"status":"ok","provider":"cpu","model":"gigaam-v4-ctc","recognizer_ready":true,"vad_ready":true}
 ```
 
 ### `GET /metrics`
@@ -187,7 +193,7 @@ curl http://localhost:8081/v1/audio/transcriptions \
 | Поле | Обязательно | Описание |
 |------|-------------|----------|
 | `file` | да | Аудиофайл |
-| `model` | да | Любая строка модели |
+| `model` | да | `gigaam-v4`, `default` или совместимый псевдоним, например `whisper-1` |
 | `language` | нет | Языковой hint, например `ru` |
 | `prompt` | нет | Подсказка для стиля |
 | `response_format` | нет | `json`, `text`, `srt`, `vtt`, `verbose_json` |
@@ -234,7 +240,7 @@ OpenAI Realtime-compatible роут.
 Минимальный flow:
 
 ```json
-{"type":"session.update","event_id":"evt_1","session":{"input_audio_format":"pcm16","input_sample_rate":16000,"input_audio_transcription":{"model":"default","language":"ru"}}}
+{"type":"session.update","event_id":"evt_1","session":{"input_audio_format":"pcm16","input_sample_rate":16000,"input_audio_transcription":{"model":"gigaam-v4"}}}
 ```
 
 ```json
@@ -271,12 +277,12 @@ OpenAI Realtime-compatible роут.
 
 | Переменная | По умолчанию | Описание |
 |------------|-------------|----------|
-| `MODEL_DIR` | `models/sherpa-onnx-nemo-transducer-punct-giga-am-v3-russian-2025-12-16` | Путь к модели GigaAM |
+| `MODEL_DIR` | `models/gigaam-v4-ctc` | Путь к модели GigaAM |
 | `VAD_MODEL` | `models/silero_vad.onnx` | Путь к Silero VAD |
 | `PROVIDER` | `cpu` | `cpu` или `cuda` |
 | `NUM_THREADS` | `4` | Потоки распознавания (`1..128`) |
 | `SAMPLE_RATE` | `16000` | Целевая частота ASR (`8000..48000`) |
-| `FEATURE_DIM` | `64` | Размерность фичей |
+| `FEATURE_DIM` | `64` | Размерность признаков для sherpa-onnx, у v4 параметры встроены в граф |
 
 ### Параллелизм и лимиты
 
@@ -365,4 +371,4 @@ cmake --build build/debug --target quality-full
 
 ## Лицензия
 
-Модель GigaAM v3 распространяется под лицензией [CC BY-NC-SA 4.0](https://github.com/salute-developers/GigaAM/blob/main/LICENSE). Silero VAD распространяется под [MIT](https://github.com/snakers4/silero-vad/blob/master/LICENSE).
+GigaAM v4 распространяется под лицензией MIT. [Лицензия весов](https://huggingface.co/ai-sage/GigaAM-v4/blob/5b81216afa29c8b5a1a3e64c424c8416e18c1e5b/LICENSE) Silero VAD распространяется под [MIT](https://github.com/snakers4/silero-vad/blob/master/LICENSE).

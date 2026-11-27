@@ -105,7 +105,7 @@ TEST(RealtimeSession, ApplySessionUpdateAcceptsValidFields) {
   update["input_audio_format"]        = "PCM16";
   update["input_sample_rate"]         = 24000;
   update["input_audio_transcription"] = {
-      {"model", "default"},
+      {"model", "gigaam-v4"},
   };
   update["turn_detection"] = {
       {"type", "server_vad"},
@@ -121,7 +121,7 @@ TEST(RealtimeSession, ApplySessionUpdateAcceptsValidFields) {
   const auto& cfg = session.config();
   EXPECT_EQ(cfg.input_audio_format, "pcm16");
   EXPECT_EQ(cfg.input_sample_rate, 24000);
-  EXPECT_EQ(cfg.input_audio_transcription.model, "default");
+  EXPECT_EQ(cfg.input_audio_transcription.model, "gigaam-v4");
   EXPECT_TRUE(cfg.input_audio_transcription.language.empty());
   EXPECT_TRUE(cfg.input_audio_transcription.prompt.empty());
   ASSERT_TRUE(cfg.turn_detection.has_value());

@@ -13,10 +13,10 @@
 namespace asr {
 namespace {
 
-constexpr const char* kModelDir = "models/sherpa-onnx-nemo-transducer-punct-giga-am-v3-russian-2025-12-16";
+constexpr const char* kModelDir = "models/gigaam-v4-ctc";
 
 bool model_exists() {
-  const std::ifstream f(std::string(kModelDir) + "/encoder.int8.onnx");
+  const std::ifstream f(std::string(kModelDir) + "/ctc.int8.onnx");
   return f.good();
 }
 
@@ -61,6 +61,8 @@ TEST(Recognizer, RecognizeEmpty) {
   const span<const float> empty;
   auto                    text = rec.recognize(empty, 16000);
   EXPECT_TRUE(text.empty());
+  const std::vector<float> partial_frame(319, 0.1f);
+  EXPECT_TRUE(rec.recognize(partial_frame, 16000).empty());
 }
 
 TEST(Recognizer, NonMovable) {

@@ -19,13 +19,13 @@
 namespace asr {
 namespace {
 
-constexpr const char* kModelDir = "models/sherpa-onnx-nemo-transducer-punct-giga-am-v3-russian-2025-12-16";
+constexpr const char* kModelDir = "models/gigaam-v4-ctc";
 constexpr const char* kVadModel = "models/silero_vad.onnx";
 constexpr const char* kTestWav =
     "models/sherpa-onnx-nemo-transducer-punct-giga-am-v3-russian-2025-12-16/test_wavs/example.wav";
 
 bool models_exist() {
-  const std::ifstream f1(std::string(kModelDir) + "/encoder.int8.onnx");
+  const std::ifstream f1(std::string(kModelDir) + "/ctc.int8.onnx");
   const std::ifstream f2(kVadModel);
   return f1.good() && f2.good();
 }
@@ -90,7 +90,9 @@ TEST(Integration, WavFileToText) {
   // Recognize directly
   Recognizer rec(cfg);
   auto       text = rec.recognize(audio.samples, cfg.sample_rate);
-  EXPECT_FALSE(text.empty());
+  EXPECT_NE(text.find("лукоморья"), std::string::npos);
+  const auto telephone = decode_wav(wav_data, 8000);
+  EXPECT_NE(rec.recognize(telephone.samples, 8000).find("дуб"), std::string::npos);
   spdlog::info("Integration test recognized: '{}'", text);
 }
 

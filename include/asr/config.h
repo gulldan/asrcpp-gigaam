@@ -20,7 +20,7 @@ struct Config {
   size_t      idle_connection_timeout_sec = 0;  // 0 = no idle close
 
   // Model paths
-  std::string model_dir = "models/sherpa-onnx-nemo-transducer-punct-giga-am-v3-russian-2025-12-16";
+  std::string model_dir = "models/gigaam-v4-ctc";
   std::string vad_model = "models/silero_vad.onnx";
 
   // ASR

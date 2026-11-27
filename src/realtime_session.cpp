@@ -297,8 +297,9 @@ bool RealtimeSession::apply_session_update(const nlohmann::json& update, std::st
     }
   }
 
-  if (!next.input_audio_transcription.model.empty() && next.input_audio_transcription.model != "default") {
-    set_error(error_message, "session.input_audio_transcription.model currently supports only 'default'");
+  if (!next.input_audio_transcription.model.empty() && next.input_audio_transcription.model != "default" &&
+      next.input_audio_transcription.model != "gigaam-v4") {
+    set_error(error_message, "session.input_audio_transcription.model must be 'default' or 'gigaam-v4'");
     return false;
   }
   if (!next.input_audio_transcription.language.empty()) {
