@@ -142,7 +142,7 @@ set(BUILD_REDIS OFF CACHE BOOL "" FORCE)
 set(TRANTOR_USE_TLS "" CACHE STRING "TLS provider for Trantor (empty = auto-detect)" FORCE)
 FetchContent_Declare(drogon
     GIT_REPOSITORY https://github.com/drogonframework/drogon.git
-    GIT_TAG        v1.9.13
+    GIT_TAG        v1.9.14
     GIT_SHALLOW    TRUE
 )
 
@@ -156,7 +156,11 @@ endforeach()
 
 # 6. onnxruntime (prebuilt binaries — not a CMake project, download manually)
 option(ASR_ENABLE_CUDA "Enable GPU onnxruntime" OFF)
-set(ONNXRUNTIME_VERSION "1.30.0")
+set(ONNXRUNTIME_VERSION "1.32.0")
+if(ASR_ENABLE_CUDA)
+    # Keep the CUDA 12 runtime used by Dockerfile.cuda. Microsoft's 1.32 NuGet GPU build requires CUDA 13.
+    set(ONNXRUNTIME_VERSION "1.30.0")
+endif()
 set(ONNXRUNTIME_CACHE_ROOT "${CMAKE_SOURCE_DIR}/build/_shared_deps/onnxruntime" CACHE PATH
     "Shared ONNX Runtime cache directory across CMake presets")
 
@@ -199,13 +203,11 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         set(ONNXRUNTIME_SHA256 "f9886932ee7bb0b4d3fcab736a392d4ff5efaa0672b47f19f0cec03437cf64f1")
     else()
         set(ONNXRUNTIME_PACKAGE_NAME "onnxruntime-linux-${ONNXRUNTIME_ARCH}-${ONNXRUNTIME_VERSION}")
-        if(ONNXRUNTIME_ARCH STREQUAL "x64")
-            set(ONNXRUNTIME_SHA256 "a5ed5a3cac51fbb2e90da632ae43d19212faaa20e76484e62bcb7c23ddb3b3fd")
-        elseif(ONNXRUNTIME_ARCH STREQUAL "aarch64")
-            set(ONNXRUNTIME_SHA256 "e16a27a8ed330bbc698df7330b0cf56e722f354e3bcc92118682c74ef3c3e3da")
-        endif()
+        string(REPLACE "aarch64" "arm64" nuget_arch "${ONNXRUNTIME_ARCH}")
+        set(native_dir "runtimes/linux-${nuget_arch}/native")
     endif()
     set(ONNXRUNTIME_LIB_BASENAME "libonnxruntime.so")
+    set(ONNXRUNTIME_SONAME "libonnxruntime.so.1")
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     if(ASR_ENABLE_CUDA)
         message(FATAL_ERROR "CUDA prebuilt ONNX Runtime is not available on macOS.")
@@ -216,7 +218,8 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
             "Current architecture: ${ASR_TARGET_PROCESSOR}.")
     endif()
     set(ONNXRUNTIME_PACKAGE_NAME "onnxruntime-osx-arm64-${ONNXRUNTIME_VERSION}")
-    set(ONNXRUNTIME_SHA256 "6ebb5062a934537c352937821f9fe9718e7de1a2db1122a93dd363ffd53a7012")
+    set(native_dir "runtimes/osx-arm64/native")
+    set(ONNXRUNTIME_SONAME "libonnxruntime.1.dylib")
     set(ONNXRUNTIME_LIB_BASENAME "libonnxruntime.dylib")
 else()
     message(FATAL_ERROR
@@ -226,69 +229,40 @@ endif()
 message(STATUS
     "Using ONNX Runtime package '${ONNXRUNTIME_PACKAGE_NAME}' "
     "for target system '${CMAKE_SYSTEM_NAME}' and processor '${ASR_TARGET_PROCESSOR}'")
-set(ONNXRUNTIME_URL "https://github.com/microsoft/onnxruntime/releases/download/v${ONNXRUNTIME_VERSION}/${ONNXRUNTIME_PACKAGE_NAME}.tgz")
-set(ONNXRUNTIME_ARCHIVE "${ONNXRUNTIME_CACHE_ROOT}/${ONNXRUNTIME_PACKAGE_NAME}.tgz")
 set(ONNXRUNTIME_DIR "${ONNXRUNTIME_CACHE_ROOT}/${ONNXRUNTIME_PACKAGE_NAME}")
 set(ONNXRUNTIME_LIB "${ONNXRUNTIME_DIR}/lib/${ONNXRUNTIME_LIB_BASENAME}")
 set(ONNXRUNTIME_HEADER "${ONNXRUNTIME_DIR}/include/onnxruntime_cxx_api.h")
 
-if(NOT EXISTS "${ONNXRUNTIME_LIB}" OR NOT EXISTS "${ONNXRUNTIME_HEADER}")
-    file(MAKE_DIRECTORY "${ONNXRUNTIME_CACHE_ROOT}")
-
-    if(EXISTS "${ONNXRUNTIME_ARCHIVE}")
-        file(SHA256 "${ONNXRUNTIME_ARCHIVE}" ONNXRUNTIME_ARCHIVE_SHA256)
-        if(NOT ONNXRUNTIME_ARCHIVE_SHA256 STREQUAL ONNXRUNTIME_SHA256)
-            message(WARNING "Removing stale ONNX Runtime archive with unexpected hash: ${ONNXRUNTIME_ARCHIVE}")
-            file(REMOVE "${ONNXRUNTIME_ARCHIVE}")
-        endif()
-    endif()
-
-    if(NOT EXISTS "${ONNXRUNTIME_ARCHIVE}")
-        message(STATUS "Downloading onnxruntime v${ONNXRUNTIME_VERSION} (CUDA=${ASR_ENABLE_CUDA})...")
-        file(DOWNLOAD "${ONNXRUNTIME_URL}" "${ONNXRUNTIME_ARCHIVE}" SHOW_PROGRESS STATUS dl_status)
-        list(GET dl_status 0 dl_code)
-        if(dl_code EQUAL 0)
-            file(SHA256 "${ONNXRUNTIME_ARCHIVE}" downloaded_hash)
-            if(NOT downloaded_hash STREQUAL ONNXRUNTIME_SHA256)
-                file(REMOVE "${ONNXRUNTIME_ARCHIVE}")
-                message(FATAL_ERROR "Unexpected SHA256 for ${ONNXRUNTIME_URL}")
-            endif()
-        elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ASR_ENABLE_CUDA)
-            file(REMOVE "${ONNXRUNTIME_ARCHIVE}")
-            message(STATUS "Release archive unavailable, using Microsoft's CPU NuGet package")
-        else()
-            message(FATAL_ERROR "Failed to download onnxruntime: ${dl_status}")
-        endif()
-    endif()
-
-    if(EXISTS "${ONNXRUNTIME_DIR}")
-        message(WARNING "Removing incomplete ONNX Runtime directory: ${ONNXRUNTIME_DIR}")
-        file(REMOVE_RECURSE "${ONNXRUNTIME_DIR}")
-    endif()
-
-    if(EXISTS "${ONNXRUNTIME_ARCHIVE}")
-        file(ARCHIVE_EXTRACT INPUT "${ONNXRUNTIME_ARCHIVE}" DESTINATION "${ONNXRUNTIME_CACHE_ROOT}")
+# Multiple presets can share the download and extraction directory.
+file(MAKE_DIRECTORY "${ONNXRUNTIME_CACHE_ROOT}")
+file(LOCK "${ONNXRUNTIME_CACHE_ROOT}/download.lock" TIMEOUT 600)
+if(NOT EXISTS "${ONNXRUNTIME_LIB}" OR NOT EXISTS "${ONNXRUNTIME_HEADER}"
+   OR NOT EXISTS "${ONNXRUNTIME_DIR}/lib/${ONNXRUNTIME_SONAME}")
+    file(REMOVE_RECURSE "${ONNXRUNTIME_DIR}")
+    if(ASR_ENABLE_CUDA)
+        set(archive "${ONNXRUNTIME_CACHE_ROOT}/${ONNXRUNTIME_PACKAGE_NAME}.tgz")
+        file(DOWNLOAD
+            "https://github.com/microsoft/onnxruntime/releases/download/v${ONNXRUNTIME_VERSION}/${ONNXRUNTIME_PACKAGE_NAME}.tgz"
+            "${archive}" EXPECTED_HASH SHA256=${ONNXRUNTIME_SHA256} TLS_VERIFY ON)
+        file(ARCHIVE_EXTRACT INPUT "${archive}" DESTINATION "${ONNXRUNTIME_CACHE_ROOT}")
     else()
         set(nuget_name "microsoft.ml.onnxruntime")
         set(nuget_file "${ONNXRUNTIME_CACHE_ROOT}/${nuget_name}.${ONNXRUNTIME_VERSION}.nupkg")
         file(DOWNLOAD
             "https://api.nuget.org/v3-flatcontainer/${nuget_name}/${ONNXRUNTIME_VERSION}/${nuget_name}.${ONNXRUNTIME_VERSION}.nupkg"
-            "${nuget_file}" EXPECTED_HASH SHA256=30df119bd9164eaa187666d93147448fdd4a9a1a3caf83f1505daf7af2d1c5d2)
-        string(REPLACE "aarch64" "arm64" nuget_arch "${ONNXRUNTIME_ARCH}")
-        set(native_dir "runtimes/linux-${nuget_arch}/native")
+            "${nuget_file}" EXPECTED_HASH SHA256=a9150bc2992cbbb6722070da9910e1ffa989a8bfc67bdd5bb8e745ca755641db
+            TLS_VERIFY ON)
         file(ARCHIVE_EXTRACT INPUT "${nuget_file}" DESTINATION "${ONNXRUNTIME_DIR}"
             PATTERNS "build/native/include/*" "${native_dir}/*")
         file(RENAME "${ONNXRUNTIME_DIR}/build/native/include" "${ONNXRUNTIME_DIR}/include")
         file(RENAME "${ONNXRUNTIME_DIR}/${native_dir}" "${ONNXRUNTIME_DIR}/lib")
-        file(CREATE_LINK "libonnxruntime.so" "${ONNXRUNTIME_DIR}/lib/libonnxruntime.so.1" SYMBOLIC)
+        file(CREATE_LINK "${ONNXRUNTIME_LIB_BASENAME}" "${ONNXRUNTIME_DIR}/lib/${ONNXRUNTIME_SONAME}" SYMBOLIC)
     endif()
 endif()
+file(LOCK "${ONNXRUNTIME_CACHE_ROOT}/download.lock" RELEASE)
 
 if(NOT EXISTS "${ONNXRUNTIME_LIB}" OR NOT EXISTS "${ONNXRUNTIME_HEADER}")
-    message(FATAL_ERROR
-        "ONNX Runtime is missing required files after extraction:\n"
-        "  lib: ${ONNXRUNTIME_LIB}\n"
-        "  hdr: ${ONNXRUNTIME_HEADER}")
+    message(FATAL_ERROR "ONNX Runtime is missing its library or headers in ${ONNXRUNTIME_DIR}")
 endif()
 
 # ---------------------------------------------------------------------------
@@ -311,9 +285,9 @@ set(SHERPA_ONNX_USE_PRE_INSTALLED_ONNXRUNTIME_IF_AVAILABLE ON CACHE BOOL "" FORC
 set(ENV{SHERPA_ONNXRUNTIME_INCLUDE_DIR} "${ONNXRUNTIME_DIR}/include")
 set(ENV{SHERPA_ONNXRUNTIME_LIB_DIR} "${ONNXRUNTIME_DIR}/lib")
 
-# Pin to the exact commit behind v1.13.8 so FetchContent stays reproducible
+# Pin to the exact commit behind v2.0.3 so FetchContent stays reproducible
 # even if the upstream tag is ever re-pointed.
-set(SHERPA_ONNX_GIT_TAG "11afbd009a7f8c08f4bcf2fc1b265d0df4670fbf")
+set(SHERPA_ONNX_GIT_TAG "38016c6e0622e90bf417c35e8b47e0eb805af417")
 
 FetchContent_Declare(sherpa_onnx
     GIT_REPOSITORY https://github.com/k2-fsa/sherpa-onnx.git

@@ -105,47 +105,42 @@ TEST(Integration, StreamingSimulation) {
   if (!models_exist() || !test_wav_exists())
     GTEST_SKIP() << "Models or test WAV not found";
 
-  auto       cfg     = make_config();
-  auto       vad_cfg = make_vad_config(cfg);
+  auto cfg                    = make_config();
+  cfg.live_flush_interval_sec = 5.0f;
+  auto vad_cfg                = make_vad_config(cfg);
+  vad_cfg.prefix_padding_ms   = 300;
   Recognizer rec(cfg);
   ASRSession session(rec, vad_cfg, cfg, "realtime_websocket");
 
   // Decode test WAV
   auto wav_data = read_file(kTestWav);
   auto audio    = decode_wav(wav_data, cfg.sample_rate);
+  audio.samples.resize(audio.samples.size() + static_cast<size_t>(cfg.sample_rate), 0.0f);
 
-  // Feed in chunks simulating realtime streaming.
-  constexpr size_t kChunkSize = 4096;  // ~256ms at 16kHz
-  bool             got_final  = false;
+  constexpr size_t         kChunkSize = 3200;  // 200 ms at 16 kHz
+  std::vector<std::string> finals;
+  auto                     collect_finals = [&](span<const ASRSession::OutMessage> messages) {
+    for (const auto& msg : messages) {
+      if (msg.type == ASRSession::OutMessage::Final) {
+        finals.push_back(msg.text);
+      }
+    }
+  };
 
   for (size_t offset = 0; offset < audio.samples.size(); offset += kChunkSize) {
     const size_t remaining = std::min(kChunkSize, audio.samples.size() - offset);
     auto         chunk     = span<const float>(audio.samples.data() + offset, remaining);
-    auto         msgs      = session.on_audio(chunk);
-
-    for (const auto& msg : msgs) {
-      if (msg.type == ASRSession::OutMessage::Final) {
-        got_final = true;
-      }
-    }
+    collect_finals(session.on_audio(chunk));
   }
 
-  // Finalize
   auto final_msgs = session.on_recognize();
-  for (const auto& msg : final_msgs) {
-    if (msg.type == ASRSession::OutMessage::Final) {
-      got_final = true;
-    }
-    if (msg.type == ASRSession::OutMessage::Done) {
-      // Should always get done
-      SUCCEED();
-    }
-  }
-
-  // We should have gotten at least the done message and a final result
+  collect_finals(final_msgs);
   ASSERT_FALSE(final_msgs.empty());
   EXPECT_EQ(final_msgs.back().type, ASRSession::OutMessage::Done);
-  EXPECT_TRUE(got_final);
+  ASSERT_FALSE(finals.empty());
+  // The pause before «У лукоморья дуб зелёный» resets the periodic flush timer.
+  EXPECT_NE(finals.back().find("морья"), std::string::npos) << finals.back();
+  EXPECT_NE(finals.back().find("дуб"), std::string::npos) << finals.back();
 }
 
 }  // namespace

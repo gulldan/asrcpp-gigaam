@@ -6,9 +6,9 @@ C++-сервер распознавания речи с HTTP, Realtime WebSocket
 
 Основа стека:
 
-- ONNX Runtime для GigaAM v4 CTC INT8
-- sherpa-onnx для GigaAM v3 RNN-T при выборе прежней модели через `MODEL_DIR`
-- [Silero VAD](https://github.com/snakers4/silero-vad) для детекции речи
+- На CPU GigaAM v4 CTC INT8 использует ONNX Runtime 1.32.0. [Пакет Microsoft](https://www.nuget.org/packages/Microsoft.ML.OnnxRuntime/1.32.0)
+- При выборе GigaAM v3 RNN-T через `MODEL_DIR` сервер использует sherpa-onnx 2.0.3. [Релиз sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx/releases/tag/v2.0.3)
+- Для детекции речи используется Silero VAD 6.3. [Релиз Silero VAD](https://github.com/snakers4/silero-vad/releases/tag/v6.3)
 - [Drogon](https://github.com/drogonframework/drogon) для HTTP/WebSocket
 - [prometheus-cpp](https://github.com/jupp0r/prometheus-cpp) для метрик
 
@@ -29,7 +29,7 @@ C++-сервер распознавания речи с HTTP, Realtime WebSocket
 Ubuntu / Debian:
 
 ```bash
-sudo apt install build-essential cmake pkg-config libssl-dev zlib1g-dev libopus-dev libjsoncpp-dev uuid-dev
+sudo apt install build-essential cmake pkg-config python3-minimal libssl-dev zlib1g-dev libopus-dev libjsoncpp-dev uuid-dev
 # Опционально: поддержка .opus/.ogg Ogg Opus файлов в HTTP API
 sudo apt install libopusfile-dev
 ```
@@ -37,12 +37,12 @@ sudo apt install libopusfile-dev
 macOS:
 
 ```bash
-brew install cmake pkg-config openssl opus jsoncpp
+brew install cmake pkg-config python openssl opus jsoncpp
 # Опционально: поддержка .opus/.ogg Ogg Opus файлов в HTTP API
 brew install opusfile
 ```
 
-Все остальные зависимости проект скачает сам через CMake `FetchContent`.
+Остальные зависимости сервера скачивает CMake при конфигурации.
 
 ### 2. Скачайте модели
 

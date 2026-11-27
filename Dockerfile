@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1.27.1
+# syntax=docker/dockerfile:1.29.0
 #
 # Build from repository root:
 #   docker build -f Dockerfile -t asr-server-cpp .
@@ -15,6 +15,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     cmake \
     git \
     pkg-config \
+    python3-minimal \
     libopus-dev \
     libopusfile-dev \
     wget \
@@ -30,7 +31,7 @@ WORKDIR /build
 # ============================================
 # Stage 2: Web frontend build
 # ============================================
-FROM oven/bun:1.4.2 AS web-builder
+FROM oven/bun:1.4.5 AS web-builder
 
 WORKDIR /build
 
@@ -101,7 +102,7 @@ WORKDIR /app
 # Copy binary
 COPY --from=builder /build/build/release/asr-server /app/asr-server
 
-# Copy onnxruntime shared library (downloaded by FetchContent)
+# Copy the ONNX Runtime CPU libraries extracted by CMake.
 # Supports both amd64 (x64) and arm64 (aarch64) package directories.
 COPY --from=builder /build/build/_shared_deps/onnxruntime/onnxruntime-linux-*/lib/libonnxruntime* /usr/local/lib/
 

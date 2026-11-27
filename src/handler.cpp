@@ -302,6 +302,8 @@ span<const ASRSession::OutMessage> ASRSession::on_audio(span<const float> sample
   process_vad_segments();
   if (has_final_messages()) {
     live_chunk_.clear();
+    // Give the next utterance a full interval after a natural VAD boundary.
+    last_live_flush_samples_ = total_samples_received_;
   }
 
   // In long continuous speech VAD may delay finalization until silence.
