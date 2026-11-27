@@ -74,6 +74,8 @@ constexpr size_t kRealtimeWsPendingTasks  = 16;
 constexpr double kExecutorRetryDelaySec   = 0.01;
 constexpr int    kHotPathWarnIntervalMs   = 2000;
 constexpr int    kCapacityWarnIntervalMs  = 1000;
+constexpr char   kDemoWavPath[] =
+    "models/sherpa-onnx-nemo-transducer-punct-giga-am-v3-russian-2025-12-16/test_wavs/example.wav";
 
 std::unique_ptr<BoundedExecutor>
     g_asr_executor;  // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
@@ -1048,6 +1050,14 @@ void Server::setup_http_handlers() {
                       },
                       {drogon::Get});
 
+  app.registerHandler(
+      std::string("/") + kDemoWavPath,
+      [](const drogon::HttpRequestPtr& /*req*/,
+         std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+        callback(drogon::HttpResponse::newFileResponse(kDemoWavPath, "example.wav", drogon::CT_AUDIO_WAVE));
+      },
+      {drogon::Get});
+
   auto make_json_response = [](drogon::HttpStatusCode status, const nlohmann::json& body) {
     auto resp = drogon::HttpResponse::newHttpResponse();
     resp->setStatusCode(status);
@@ -1217,10 +1227,10 @@ void Server::setup_http_handlers() {
               metrics.observe_request(std::chrono::duration<double>(end - start_ts).count(), 0.0, 0.0, 0, 0,
                                       0.0, 0.0, "http", "failed");
               metrics.session_ended(0.0);
-              g_request_sem.release();
               return resp;
             };
 
+            drogon::HttpResponsePtr resp;
             try {
               auto file_bytes = asr::span<const uint8_t>(
                   reinterpret_cast<const uint8_t*>(upload_body->data()), upload_body->size());
@@ -1262,32 +1272,23 @@ void Server::setup_http_handlers() {
               nlohmann::json j;
               j["text"]     = text;
               j["duration"] = audio.duration_sec;
-              auto resp     = drogon::HttpResponse::newHttpResponse();
+              resp          = drogon::HttpResponse::newHttpResponse();
               resp->setStatusCode(drogon::k200OK);
               resp->setBody(j.dump());
               resp->setContentTypeCode(drogon::CT_APPLICATION_JSON);
-
-              request_loop->queueInLoop([callback_ptr, resp]() { (*callback_ptr)(resp); });
             } catch (const RecognizerBusyError& e) {
-              auto resp = make_async_error(drogon::k503ServiceUnavailable, e.what(), "capacity_exceeded");
-              request_loop->queueInLoop([callback_ptr, resp]() { (*callback_ptr)(resp); });
-              return;
+              resp = make_async_error(drogon::k503ServiceUnavailable, e.what(), "capacity_exceeded");
             } catch (const AudioError& e) {
-              auto resp = make_async_error(drogon::k400BadRequest, e.what(), "invalid_audio");
-              request_loop->queueInLoop([callback_ptr, resp]() { (*callback_ptr)(resp); });
-              return;
+              resp = make_async_error(drogon::k400BadRequest, e.what(), "invalid_audio");
             } catch (const std::exception& e) {
-              auto resp = make_async_error(drogon::k500InternalServerError, e.what(), "internal_error");
-              request_loop->queueInLoop([callback_ptr, resp]() { (*callback_ptr)(resp); });
-              return;
+              resp = make_async_error(drogon::k500InternalServerError, e.what(), "internal_error");
             } catch (...) {
-              auto resp = make_async_error(drogon::k500InternalServerError, "Unknown internal error",
-                                           "internal_error");
-              request_loop->queueInLoop([callback_ptr, resp]() { (*callback_ptr)(resp); });
-              return;
+              resp = make_async_error(drogon::k500InternalServerError, "Unknown internal error",
+                                      "internal_error");
             }
 
             g_request_sem.release();
+            request_loop->queueInLoop([callback_ptr, resp]() { (*callback_ptr)(resp); });
           });
         } catch (const std::exception& e) {
           submitted = false;
@@ -1426,10 +1427,10 @@ void Server::setup_http_handlers() {
               metrics.observe_request(std::chrono::duration<double>(end - start_ts).count(), 0.0, 0.0, 0, 0,
                                       0.0, 0.0, "whisper_api", "failed");
               metrics.session_ended(0.0);
-              g_request_sem.release();
               return resp;
             };
 
+            drogon::HttpResponsePtr resp;
             try {
               auto file_bytes = asr::span<const uint8_t>(
                   reinterpret_cast<const uint8_t*>(upload_body->data()), upload_body->size());
@@ -1475,7 +1476,7 @@ void Server::setup_http_handlers() {
               payload.language     = canonical_whisper_response_language(whisper_request_ptr->language);
 
               auto rendered = render_whisper_transcription_response(*whisper_request_ptr, payload);
-              auto resp     = drogon::HttpResponse::newHttpResponse();
+              resp          = drogon::HttpResponse::newHttpResponse();
               resp->setStatusCode(drogon::k200OK);
               resp->setBody(std::move(rendered.body));
               if (rendered.content_type == "application/json") {
@@ -1483,31 +1484,22 @@ void Server::setup_http_handlers() {
               } else {
                 resp->setContentTypeString(rendered.content_type);
               }
-
-              request_loop->queueInLoop([callback_ptr, resp]() { (*callback_ptr)(resp); });
             } catch (const RecognizerBusyError& e) {
-              auto resp = make_async_error(drogon::k503ServiceUnavailable, e.what(), "capacity_exceeded",
-                                           "server_error", "", "capacity_exceeded");
-              request_loop->queueInLoop([callback_ptr, resp]() { (*callback_ptr)(resp); });
-              return;
+              resp = make_async_error(drogon::k503ServiceUnavailable, e.what(), "capacity_exceeded",
+                                      "server_error", "", "capacity_exceeded");
             } catch (const AudioError& e) {
-              auto resp = make_async_error(drogon::k400BadRequest, e.what(), "invalid_audio",
-                                           "invalid_request_error", "file", "invalid_audio");
-              request_loop->queueInLoop([callback_ptr, resp]() { (*callback_ptr)(resp); });
-              return;
+              resp = make_async_error(drogon::k400BadRequest, e.what(), "invalid_audio",
+                                      "invalid_request_error", "file", "invalid_audio");
             } catch (const std::exception& e) {
-              auto resp = make_async_error(drogon::k500InternalServerError, e.what(), "internal_error",
-                                           "server_error", "", "internal_error");
-              request_loop->queueInLoop([callback_ptr, resp]() { (*callback_ptr)(resp); });
-              return;
+              resp = make_async_error(drogon::k500InternalServerError, e.what(), "internal_error",
+                                      "server_error", "", "internal_error");
             } catch (...) {
-              auto resp = make_async_error(drogon::k500InternalServerError, "Unknown internal error",
-                                           "internal_error", "server_error", "", "internal_error");
-              request_loop->queueInLoop([callback_ptr, resp]() { (*callback_ptr)(resp); });
-              return;
+              resp = make_async_error(drogon::k500InternalServerError, "Unknown internal error",
+                                      "internal_error", "server_error", "", "internal_error");
             }
 
             g_request_sem.release();
+            request_loop->queueInLoop([callback_ptr, resp]() { (*callback_ptr)(resp); });
           });
     } catch (const std::exception& e) {
       submitted = false;

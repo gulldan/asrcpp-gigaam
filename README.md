@@ -130,6 +130,12 @@ curl -F "file=@audio.wav" http://localhost:8081/recognize
 | `POST` | `/audio/transcriptions` | Алиас к `/v1/audio/transcriptions` |
 | `WS` | `/v1/realtime` | Realtime-compatible API |
 
+Проверка запущенного CPU-сервера использует WAV по ссылке «Скачать тестовый WAV» на главной странице. Она проверяет HTTP, WebSocket и форматы ответов на одной записи. Запустите из корня репозитория в Python-окружении с пакетами `requests` и `websocket-client`.
+
+```bash
+python3 scripts/smoke-api.py http://127.0.0.1:8081
+```
+
 ## Примеры API
 
 ### `GET /healthz`
@@ -198,7 +204,7 @@ curl http://localhost:8081/v1/audio/transcriptions \
 | `prompt` | нет | Подсказка для стиля |
 | `response_format` | нет | `json`, `text`, `srt`, `vtt`, `verbose_json` |
 | `temperature` | нет | От `0` до `1` |
-| `timestamp_granularities[]` | нет | `word` и/или `segment`, только для `verbose_json` |
+| `timestamp_granularities[]` | нет | `segment` для `verbose_json`. При запросе `word` сервер возвращает HTTP 400 |
 | `stream` | нет | Не поддерживается, запрос будет отклонён |
 
 Форматы:
